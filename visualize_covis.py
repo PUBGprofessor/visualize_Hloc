@@ -47,7 +47,7 @@ def main() -> None:
     """按 retrieval 排名生成共视拼图和匹配连线图。"""
     args = parse_args()
     root = args.covis_root
-    pipeline = root / "alll_pipeline"
+    pipeline = root / "all_pipeline"
     summary = root / "retrieval_summary.json"
     matches_file = pipeline / "matches-covis-megaloc10.h5"
     query_features = pipeline / "feats-superpoint-n2048-rmax1024-combined.h5"

@@ -1,9 +1,9 @@
 """读取 Indoor_127_covis 实验产物的工具。
 
 这次实验的关键点是：匹配器输出的索引仍然对应原始 query/map 特征，
-而展示图片是保持原始分辨率、将非共视区域涂黑后的 PNG。因此只要在
-绘图前用裁剪 PNG 的非黑掩码过滤匹配点，就可以把原始坐标直接画到裁剪图上，
-无需猜测裁剪偏移量。
+而展示图片是保持原始分辨率、将非共视区域涂黑后的 PNG。因此原始关键点
+坐标可以直接画到这些 PNG 上，无需猜测裁剪偏移量。非黑掩码仅用于统计，
+不用于过滤或隐藏匹配连线。
 """
 
 from __future__ import annotations
@@ -43,10 +43,23 @@ def pair_dir(covis_root: Path, query: str, map_name: str, rank: int) -> Path:
 
 
 def crop_paths(covis_root: Path, row: dict[str, Any]) -> tuple[Path, Path]:
-    """返回 pair 目录中的 query/map 共视 PNG。"""
+    """返回 pair 目录中的 query/map 共视图，兼容 PNG/JPG/JPEG 后缀。
+
+    Aachen 共视结果保存为 JPG，Indoor 共视结果保存为 PNG；两者图像内容
+    都保持原图画布，只把非共视区域置黑。
+    """
     folder = pair_dir(covis_root, row["query"], row["map"], int(row["rank"]))
     qstem, mstem = Path(row["query"]).stem, Path(row["map"]).stem
-    return folder / f"query_{qstem}.png", folder / f"map_{mstem}.png"
+
+    def locate(prefix: str, stem: str) -> Path:
+        for suffix in (".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"):
+            candidate = folder / f"{prefix}_{stem}{suffix}"
+            if candidate.is_file():
+                return candidate
+        # 保持清晰错误，避免后续把图片不存在误判为没有共视/匹配结果。
+        return folder / f"{prefix}_{stem}.png"
+
+    return locate("query", qstem), locate("map", mstem)
 
 
 def read_rgb(path: Path) -> np.ndarray:
@@ -75,14 +88,26 @@ def read_pair_matches(path: Path, query: str, map_name: str) -> np.ndarray | Non
     未匹配。这里不使用 matching_scores0 重新筛选，因为 LightGlue 输出的
     matches0 已经是该次实验实际采用的匹配结果。
     """
+    # HLoc 对含目录分隔符的图片名会将 '/' 替换为 '-'，并把图片对保存在
+    # 根组/子组结构中，例如 /db-1003.jpg/db-4418.jpg/matches0。
+    query_key = query.replace("\\", "/").replace("/", "-")
+    map_key = map_name.replace("\\", "/").replace("/", "-")
     with h5py.File(path, "r") as handle:
         reverse = False
-        if query in handle and map_name in handle[query]:
-            group = handle[query][map_name]
-        elif map_name in handle and query in handle[map_name]:
-            group = handle[map_name][query]
-            reverse = True
-        else:
+        candidates = (
+            (query_key, map_key, False),
+            (map_key, query_key, True),
+            # 兼容图片名本身作为 HDF5 路径层级保存的文件。
+            (query.replace("\\", "/"), map_name.replace("\\", "/"), False),
+            (map_name.replace("\\", "/"), query.replace("\\", "/"), True),
+        )
+        group = None
+        for first, second, is_reverse in candidates:
+            if first in handle and isinstance(handle[first], h5py.Group) and second in handle[first]:
+                group = handle[first][second]
+                reverse = is_reverse
+                break
+        if group is None:
             return None
         matches0 = np.asarray(group["matches0"], dtype=np.int64)
     query_indices = np.flatnonzero(matches0 >= 0)

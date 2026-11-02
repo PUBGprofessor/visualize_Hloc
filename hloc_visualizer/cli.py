@@ -14,7 +14,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Visualize HLoc global retrieval and local feature matches.")
     parser.add_argument("--query", type=Path, default=Path(r"D:\Datasets\Indoor_query_38_38"), help="Query dataset root")
     parser.add_argument("--map", type=Path, default=Path(r"D:\Datasets\Indoor_map_51"), help="Map dataset root")
-    parser.add_argument("--retrieval", choices=("netvlad", "megaloc"), default="netvlad", help="Global retrieval method")
+    parser.add_argument("--retrieval", choices=("netvlad", "megaloc"), default="megaloc", help="Global retrieval method")
     parser.add_argument("--matcher", default="auto", help="Matcher tag in matches HDF5 filename, or 'auto'")
     parser.add_argument("--top-k", type=int, default=10, help="Number of map images to visualize per query")
     parser.add_argument("--output", type=Path, default=Path("visualizations"), help="Output directory")

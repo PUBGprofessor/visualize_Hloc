@@ -51,16 +51,19 @@ def render_pair_matches(query_image: np.ndarray, map_image: np.ndarray,
                         query_points: np.ndarray, map_points: np.ndarray,
                         pairs: np.ndarray, output: Path, label: str,
                         ransac_threshold: float = 3.0) -> dict[str, int]:
-    """在共视 PNG 上绘制匹配连线。
+    """在共视 PNG 上绘制所有匹配连线。
 
-    先用两张 PNG 的非黑掩码过滤匹配点，再用基础矩阵 RANSAC 给剩余点标注
-    几何内点。因为 PNG 保持原始 1280×720 坐标系，关键点坐标不需要平移；
+    共视掩码只用于统计“匹配点是否处于双方共视区域”，不再用于丢弃匹配。
+    所有有效的 LightGlue 匹配都会显示；绿色/红色仍表示基础矩阵 RANSAC 的
+    几何内点/外点。PNG 保持原始 1280×720 坐标系，关键点无需裁剪偏移；
     右图仅在拼接画布中增加左图宽度。
     """
     valid = (pairs[:, 0] >= 0) & (pairs[:, 1] >= 0)
     valid &= (pairs[:, 0] < len(query_points)) & (pairs[:, 1] < len(map_points))
     pairs = pairs[valid]
     qxy, mxy = query_points[pairs[:, 0]], map_points[pairs[:, 1]]
+
+    # 共视掩码只做统计。即使任一端点位于黑色背景上，该条真实匹配仍绘制。
     qmask, mmask = foreground_mask(query_image), foreground_mask(map_image)
     rounded_q, rounded_m = np.rint(qxy).astype(int), np.rint(mxy).astype(int)
     in_bounds = (
@@ -69,9 +72,8 @@ def render_pair_matches(query_image: np.ndarray, map_image: np.ndarray,
         (rounded_m[:, 0] >= 0) & (rounded_m[:, 0] < mmask.shape[1]) &
         (rounded_m[:, 1] >= 0) & (rounded_m[:, 1] < mmask.shape[0])
     )
-    keep = np.zeros(len(pairs), dtype=bool)
-    keep[in_bounds] = qmask[rounded_q[in_bounds, 1], rounded_q[in_bounds, 0]] & mmask[rounded_m[in_bounds, 1], rounded_m[in_bounds, 0]]
-    qxy, mxy = qxy[keep], mxy[keep]
+    in_covis = np.zeros(len(pairs), dtype=bool)
+    in_covis[in_bounds] = qmask[rounded_q[in_bounds, 1], rounded_q[in_bounds, 0]] & mmask[rounded_m[in_bounds, 1], rounded_m[in_bounds, 0]]
 
     inliers = np.zeros(len(qxy), dtype=bool)
     if len(qxy) >= 8:
@@ -89,9 +91,14 @@ def render_pair_matches(query_image: np.ndarray, map_image: np.ndarray,
         cv2.line(canvas, start, end, color, 1, cv2.LINE_AA)
         cv2.circle(canvas, start, 3, color, -1, cv2.LINE_AA)
         cv2.circle(canvas, end, 3, color, -1, cv2.LINE_AA)
-    text = f"{label} | crop_matches={len(qxy)} | ransac_inliers={int(inliers.sum())}"
+    text = f"{label} | matches={len(qxy)} | in_covis={int(in_covis.sum())} | ransac_inliers={int(inliers.sum())}"
     cv2.rectangle(canvas, (0, 0), (min(canvas.shape[1], 1500), 34), (20, 20, 20), -1)
     cv2.putText(canvas, text[:220], (8, 24), cv2.FONT_HERSHEY_SIMPLEX, .58, (255, 255, 255), 1, cv2.LINE_AA)
     output.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(output), cv2.cvtColor(canvas, cv2.COLOR_RGB2BGR))
-    return {"raw_matches": int(len(pairs)), "crop_matches": int(len(qxy)), "ransac_inliers": int(inliers.sum())}
+    return {
+        "raw_matches": int(len(pairs)),
+        "displayed_matches": int(len(qxy)),
+        "in_covis_matches": int(in_covis.sum()),
+        "ransac_inliers": int(inliers.sum()),
+    }
