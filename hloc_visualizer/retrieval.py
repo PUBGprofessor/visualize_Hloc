@@ -8,19 +8,34 @@ import numpy as np
 from .io_utils import h5_image_names, load_descriptors, read_rgb, resolve_image
 
 
-def read_pairs(path: Path, query_names: list[str], map_names: set[str]) -> dict[str, list[str]]:
+def read_pairs(
+    path: Path,
+    query_names: list[str] | None = None,
+    map_names: set[str] | None = None,
+) -> dict[str, list[str]]:
     """读取 HLoc 的 ``query reference`` 配对文本。
 
-    pairs 文件只有排序后的图片名，没有相似度分数；因此返回值中的分数
-    使用 ``None`` 表示。只保留当前两个全局特征文件都认识的图片，避免
-    不同运行结果混用时在后续读图阶段报错。
+    HLoc 通常每行写一个 query-reference 图片对；也接受一行中跟随多个
+    reference 的格式。没有全局描述子时，query 名称和候选顺序直接从文件
+    建立。若提供名称集合，则只保留这些集合中存在的图片。
     """
-    pairs = {name: [] for name in query_names}
+    allowed_queries = set(query_names) if query_names is not None else None
+    pairs = {name: [] for name in query_names or []}
     with path.open("r", encoding="utf-8") as handle:
         for line in handle:
             fields = line.split()
-            if len(fields) >= 2 and fields[0] in pairs and fields[1] in map_names:
-                pairs[fields[0]].append(fields[1])
+            if len(fields) < 2:
+                continue
+            query = fields[0]
+            if allowed_queries is not None and query not in allowed_queries:
+                continue
+            candidates = pairs.setdefault(query, [])
+            for name in fields[1:]:
+                if map_names is not None and name not in map_names:
+                    continue
+                # 有些导出脚本会重复写入候选；保留首次出现顺序并去重。
+                if name not in candidates:
+                    candidates.append(name)
     return pairs
 
 

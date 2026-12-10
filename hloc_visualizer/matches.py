@@ -67,11 +67,11 @@ def load_keypoints(path: Path, name: str) -> np.ndarray:
 
 def render_matches(query_root: Path, map_root: Path, query_name: str, map_name: str,
                    matches_file: Path, query_features: Path, map_features: Path,
-                   output: Path, ransac_threshold: float) -> bool:
-    """绘制匹配连线，并用基础矩阵 RANSAC 区分几何内点和外点。
+                   output: Path) -> bool:
+    """按 HLoc matches HDF5 中的匹配索引绘制两张图片之间的连线。
 
-    这里的 RANSAC 只是可视化辅助分析，不会修改 HLoc 的原始匹配文件，也
-    不等同于 HLoc 最终定位阶段的 PnP 内点统计。
+    图中只表示匹配器实际输出的对应关系，不会再用基础矩阵 RANSAC 对其
+    二次筛选或着色；这避免把可视化估计误读为 HLoc 位姿定位的内点结果。
     """
     indices = read_pair_matches(matches_file, query_name, map_name)
     if indices is None:
@@ -83,12 +83,6 @@ def render_matches(query_root: Path, map_root: Path, query_name: str, map_name: 
     valid &= (indices[:, 0] < len(query_points)) & (indices[:, 1] < len(map_points))
     indices = indices[valid]
     qxy, mxy = query_points[indices[:, 0]], map_points[indices[:, 1]]
-    inliers = np.zeros(len(indices), dtype=bool)
-    # 基础矩阵至少需要 8 对点；不足时保留全部匹配，但不标记内点。
-    if len(indices) >= 8:
-        _fundamental, mask = cv2.findFundamentalMat(qxy, mxy, cv2.FM_RANSAC, ransac_threshold, 0.999)
-        if mask is not None:
-            inliers = mask.ravel().astype(bool)
 
     left = read_rgb(resolve_image(query_root, query_name))
     right = read_rgb(resolve_image(map_root, map_name))
@@ -96,14 +90,15 @@ def render_matches(query_root: Path, map_root: Path, query_name: str, map_name: 
     canvas = np.zeros((max(left.shape[0], right.shape[0]), left.shape[1] + right.shape[1], 3), dtype=np.uint8)
     canvas[:left.shape[0], :left.shape[1]] = left
     canvas[:right.shape[0], left.shape[1]:] = right
-    for index, (query_point, map_point) in enumerate(zip(qxy, mxy)):
-        color = (40, 210, 70) if inliers[index] else (230, 65, 55)
+    # 使用统一颜色表示 HDF5 中的实际匹配，不暗示额外的几何内点判断。
+    match_color = (40, 210, 70)
+    for query_point, map_point in zip(qxy, mxy):
         start = tuple(np.round(query_point).astype(int))
         end = tuple(np.round(map_point + [left.shape[1], 0]).astype(int))
-        cv2.line(canvas, start, end, color, 1, cv2.LINE_AA)
-        cv2.circle(canvas, start, 3, color, -1, cv2.LINE_AA)
-        cv2.circle(canvas, end, 3, color, -1, cv2.LINE_AA)
-    label = f"{query_name} <-> {map_name} | matches={len(indices)} | inliers={int(inliers.sum())}"
+        cv2.line(canvas, start, end, match_color, 1, cv2.LINE_AA)
+        cv2.circle(canvas, start, 3, match_color, -1, cv2.LINE_AA)
+        cv2.circle(canvas, end, 3, match_color, -1, cv2.LINE_AA)
+    label = f"{query_name} <-> {map_name} | matches={len(indices)}"
     cv2.rectangle(canvas, (0, 0), (min(canvas.shape[1], 1100), 32), (20, 20, 20), -1)
     cv2.putText(canvas, label[:150], (8, 22), cv2.FONT_HERSHEY_SIMPLEX, .55, (255, 255, 255), 1, cv2.LINE_AA)
     output.parent.mkdir(parents=True, exist_ok=True)

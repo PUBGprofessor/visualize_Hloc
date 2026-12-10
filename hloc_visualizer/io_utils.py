@@ -24,7 +24,10 @@ def discover_local_features(folder: Path, explicit: Path | None, description: st
     """
     if explicit:
         return explicit
-    matches = sorted(path for path in folder.glob("feats*.h5") if "combined" not in path.stem.lower())
+    matches = sorted(
+        path for path in folder.glob("feats*.h5")
+        if "combined" not in path.stem.lower() and "matches" not in path.stem.lower()
+    )
     if not matches:
         raise FileNotFoundError(f"No {description} found in {folder}")
     return matches[0]

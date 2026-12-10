@@ -4,7 +4,7 @@ import argparse
 import re
 from pathlib import Path
 
-from .io_utils import discover, discover_local_features, h5_image_names, resolve_image
+from .io_utils import discover, discover_local_features, resolve_image
 from .matches import render_matches
 from .retrieval import read_pairs, rank_from_descriptors, render_contact_sheet
 
@@ -12,12 +12,14 @@ from .retrieval import read_pairs, rank_from_descriptors, render_contact_sheet
 def parse_args() -> argparse.Namespace:
     """定义并校验命令行参数。"""
     parser = argparse.ArgumentParser(description="Visualize HLoc global retrieval and local feature matches.")
-    parser.add_argument("--query", type=Path, default=Path(r"D:\Datasets\Indoor_query_38_38"), help="Query dataset root")
-    parser.add_argument("--map", type=Path, default=Path(r"D:\Datasets\Indoor_map_51"), help="Map dataset root")
-    parser.add_argument("--retrieval", choices=("netvlad", "megaloc"), default="megaloc", help="Global retrieval method")
+    parser.add_argument("--query", type=Path, default=Path(r"D:\Datasets\Aachen-Day-Night\colmap_out_1_5\query"), help="Query dataset root")
+    parser.add_argument("--map", type=Path, default=Path(r"D:\Datasets\Aachen-Day-Night\colmap_out_1_5\database"), help="Map dataset root")
+    parser.add_argument("--retrieval", default="megaloc", help="Global retrieval method or filename tag")
     parser.add_argument("--matcher", default="auto", help="Matcher tag in matches HDF5 filename, or 'auto'")
     parser.add_argument("--top-k", type=int, default=10, help="Number of map images to visualize per query")
-    parser.add_argument("--output", type=Path, default=Path("visualizations"), help="Output directory")
+    parser.add_argument("--output", type=Path, default=Path("output/Aachen_colmap_out_1_5_visualizations"), help="Output directory")
+    parser.add_argument("--query-output", type=Path, help="HLoc outputs directory for query-side files; defaults to <query>/hloc_outputs")
+    parser.add_argument("--map-output", type=Path, help="HLoc outputs directory for map-side files; defaults to <map>/hloc_outputs")
     parser.add_argument("--pairs", type=Path, help="Override retrieval pairs text file")
     parser.add_argument("--query-global", type=Path, help="Override query global descriptor HDF5")
     parser.add_argument("--map-global", type=Path, help="Override map global descriptor HDF5")
@@ -26,7 +28,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--map-features", type=Path, help="Override map local features HDF5")
     parser.add_argument("--max-queries", type=int, default=0, help="Limit query count; zero means all")
     parser.add_argument("--max-local-pairs", type=int, default=0, help="Limit match images; zero means all available pairs")
-    parser.add_argument("--ransac-threshold", type=float, default=3.0, help="Fundamental-matrix RANSAC pixel threshold")
     args = parser.parse_args()
     if args.top_k < 1:
         parser.error("--top-k must be at least 1")
@@ -40,41 +41,74 @@ def selected_rankings(args: argparse.Namespace, query_out: Path, map_out: Path):
     顺序；pairs 文件不存在时，才从全局描述子重新计算余弦相似度。注意：
     pairs 文件本身不保存分数，所以前一种路径的分数显示为 ``None``。
     """
-    query_global = args.query_global or discover(query_out, f"global-feats-{args.retrieval}*.h5", f"{args.retrieval} query descriptors")
-    map_global = args.map_global or discover(map_out, f"global-feats-{args.retrieval}*.h5", f"{args.retrieval} map descriptors")
-    query_names, map_names = h5_image_names(query_global), h5_image_names(map_global)
     pairs_file = args.pairs
     if pairs_file is None:
+        # 先按检索方法标签定位 pairs；只有一个 pairs 文件时允许其文件名
+        # 使用其他约定。多个候选时不猜测，避免展示了错误的一次检索结果。
         candidates = sorted(query_out.glob(f"pairs*{args.retrieval}*.txt"))
-        pairs_file = candidates[0] if candidates else None
+        if not candidates:
+            candidates = sorted(query_out.glob("pairs*.txt"))
+        if len(candidates) == 1:
+            pairs_file = candidates[0]
+        elif len(candidates) > 1:
+            raise ValueError(
+                f"Multiple pairs files found in {query_out}; specify the intended one with --pairs: "
+                + ", ".join(str(path) for path in candidates)
+            )
     if pairs_file:
-        pairs = read_pairs(pairs_file, query_names, set(map_names))
-        # Existing HLoc retrieval pairs preserve order but do not store scores.
+        # 有 pairs 时完全以文件为准，不加载或遍历全局描述子 HDF5。
+        pairs = read_pairs(pairs_file)
         rankings = {query: [(name, None) for name in names[:args.top_k]] for query, names in pairs.items()}
         if any(rankings.values()):
             return rankings
+        raise ValueError(f"No query-reference pairs found in {pairs_file}")
+
+    # 仅当没有 pairs 文件时，才从全局描述子重新计算候选排序。
+    query_global = args.query_global or discover(
+        query_out, f"global-feats-{args.retrieval}*.h5", f"{args.retrieval} query descriptors"
+    )
+    map_global = args.map_global or discover(
+        map_out, f"global-feats-{args.retrieval}*.h5", f"{args.retrieval} map descriptors"
+    )
     return rank_from_descriptors(query_global, map_global, args.top_k)
+
+
+def discover_matches(folder: Path, matcher: str, retrieval: str) -> Path:
+    """在不同命名约定中发现 matches HDF5，并处理多文件歧义。"""
+    candidates = sorted(folder.glob("*matches*.h5"))
+    if matcher != "auto":
+        candidates = [path for path in candidates if matcher.lower() in path.stem.lower()]
+    if not candidates:
+        detail = f" matching '{matcher}'" if matcher != "auto" else ""
+        raise FileNotFoundError(f"No local matches HDF5{detail} found in {folder}")
+
+    # 若有多个匹配器输出，优先选文件名中带检索标签的结果。
+    tagged = [path for path in candidates if retrieval.lower() in path.stem.lower()]
+    if len(tagged) == 1:
+        return tagged[0]
+    if len(candidates) == 1:
+        return candidates[0]
+    choices = tagged or candidates
+    raise ValueError(
+        f"Multiple local matches HDF5 files found in {folder}; specify one with --matches: "
+        + ", ".join(str(path) for path in choices)
+    )
 
 
 def main() -> None:
     """执行一次完整可视化任务。"""
     args = parse_args()
-    # HLoc 的产物约定放在两个数据集根目录下的 hloc_outputs/。
-    query_out, map_out = args.query / "hloc_outputs", args.map / "hloc_outputs"
+    # 默认兼容常见的每数据集 hloc_outputs 布局，也允许 query/map 共用一个
+    # outputs 目录或分别使用其他目录结构。
+    query_out = args.query_output or args.query / "hloc_outputs"
+    map_out = args.map_output or args.map / "hloc_outputs"
     rankings = selected_rankings(args, query_out, map_out)
     query_features = discover_local_features(query_out, args.query_features, "query local features")
     map_features = discover_local_features(map_out, args.map_features, "map local features")
     if args.matches:
         matches_file = args.matches
     else:
-        matcher_pattern = "matches*.h5" if args.matcher == "auto" else f"matches*{args.matcher}*.h5"
-        # 局部匹配必须和候选列表来自同一次检索；优先选择文件名中带相同
-        # retrieval 标签的 matches 文件，避免把 MegaLoc 候选与 NetVLAD
-        # 匹配结果混用。
-        candidates = sorted(query_out.glob(f"matches*{args.retrieval}*.h5"))
-        if args.matcher != "auto":
-            candidates = [path for path in candidates if args.matcher.lower() in path.stem.lower()]
-        matches_file = candidates[0] if candidates else discover(query_out, matcher_pattern, "local matches")
+        matches_file = discover_matches(query_out, args.matcher, args.retrieval)
 
     selected = list(rankings.items())
     if args.max_queries > 0:
@@ -96,7 +130,7 @@ def main() -> None:
             # matches 文件中没有该图片对时，render_matches 返回 False，
             # 这通常表示该候选只有检索结果、没有执行局部匹配。
             if render_matches(args.query, args.map, query_name, map_name, matches_file,
-                              query_features, map_features, output, args.ransac_threshold):
+                              query_features, map_features, output):
                 local_count += 1
     print(f"Saved retrieval images for {len(selected)} queries and {local_count} match images to {args.output}")
 
